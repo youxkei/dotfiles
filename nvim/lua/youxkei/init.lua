@@ -370,3 +370,9 @@ else
 end
 
 require("youxkei.review_bridge").start()
+-- Not in every nvim: one opened for a moment as jj's or git's editor would build the manager on
+-- each commit, and could take its lock while Neovide restarts, leaving the tasks' Claudes to be
+-- opened in an nvim about to quit.
+if g.neovide then
+  require("youxkei.gtd").start_manager()
+end

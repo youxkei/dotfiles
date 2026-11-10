@@ -362,6 +362,72 @@ function _G.GtdDoneCleanup(slug, msg)
   end
 end
 
+-- Does Claude Code hold a conversation for `dir`? It keeps them under ~/.claude/projects/, in a
+-- directory named after the realpath with every non-alphanumeric turned into "-".
+local function has_conversation(dir)
+  local name = (vim.uv.fs_realpath(dir) or dir):gsub("[^%w]", "-")
+  return #vim.fn.glob(vim.fn.expand("~/.claude/projects/") .. name .. "/*.jsonl", false, true) > 0
+end
+
+-- Called by the gtd Slack manager (via $NVIM RPC) when a reply arrives in a task's thread and no
+-- Claude of that task is up to hand it to. Starts the task's Claude out of sight, in its
+-- tasks/<task>/ — the cwd the manager finds the new session by — under the key <leader>dt's
+-- session will look it up by, so entering the task later reveals this same Claude. Going through
+-- act_on_task instead would switch the possession session out from under whatever youxkei is doing.
+--
+-- Returns "no-workspace", "running" or "scheduled". The spawn is scheduled rather than done here so
+-- the reply does not wait on its jq round-trips and terminal setup: the manager waits for the
+-- session file, not for this call.
+function _G.GtdOpenTask(slug)
+  -- "." and ".." would name a directory outside the workspaces.
+  if not slug:match("^[%w_-][%w._-]*$") then return "no-workspace" end
+  local wt = wt_root() .. "/" .. slug
+  local td = wt .. "/tasks/" .. slug
+  -- A workspace without tasks/<task>/ would start Claude at its root, where the manager never
+  -- looks for it, and leave the manager waiting out its timeout.
+  if vim.fn.isdirectory(td) == 0 then return "no-workspace" end
+  local key = vim.fn.fnamemodify(td, ":~") -- possession's cwd_session_name once <leader>dt cd's here
+  local session = require("youxkei.session")
+
+  local buf = session.session_bufnr("claudecode.server.init", key)
+  if buf then
+    local job = vim.b[buf].terminal_job_id
+    if job and vim.fn.jobwait({ job }, 0)[1] == -1 then return "running" end
+    -- The terminal outlived its Claude (auto_close is off), and spawn_agent_terminal takes any
+    -- terminal under the key for a running one.
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end
+
+  if not vim.uv.fs_lstat(td .. "/.claude") then
+    vim.uv.fs_symlink("../../.claude", td .. "/.claude") -- the gtd hooks; see act_on_task
+  end
+  vim.schedule(function()
+    -- `--continue` with nothing to resume does not start a fresh conversation.
+    session.spawn_agent_terminal(key, td, has_conversation(td) and "--continue" or nil)
+  end)
+  return "scheduled"
+end
+
+-- Start gtd's Slack manager, which reaches this nvim through the $NVIM it inherits (GtdOpenTask
+-- above). Neither a second manager from another nvim nor one outliving this nvim needs handling
+-- here: the manager waits on its own lock and exits once $NVIM stops answering.
+--
+-- `go run` rather than an installed binary, so an edit to the manager takes effect on the next
+-- start instead of an old build running on. The Claude Code variables are dropped because an nvim
+-- started inside a Claude would otherwise hand that Claude's session identity down.
+function M.start_manager()
+  local root = vim.fn.expand("~/repo/gtd")
+  if vim.fn.isdirectory(root .. "/manager") == 0 or vim.fn.executable("go") == 0 then return end
+  local env = {}
+  for k, v in pairs(vim.fn.environ()) do
+    if not (k:match("^CLAUDE") or k == "AI_AGENT") then env[k] = v end
+  end
+  -- With clear_env, jobstart hands down the $NVIM this nvim inherited (an outer nvim's, when
+  -- started from one of its terminals) instead of pointing it at this nvim.
+  env.NVIM = vim.v.servername
+  vim.fn.jobstart({ "go", "run", "./manager" }, { cwd = root, env = env, clear_env = true })
+end
+
 -- Delete the sessions of task workspaces that no longer exist. GtdDoneCleanup above only runs
 -- when /done remembers to fire it, so sessions outlive their workspaces; gtd's Stop hook catches
 -- that at the end of a Claude turn and this catches what happened while no nvim was up. A missing
