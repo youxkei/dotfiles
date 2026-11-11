@@ -425,7 +425,7 @@ function M.start_manager()
   -- With clear_env, jobstart hands down the $NVIM this nvim inherited (an outer nvim's, when
   -- started from one of its terminals) instead of pointing it at this nvim.
   env.NVIM = vim.v.servername
-  vim.fn.jobstart({ "go", "run", "./manager" }, { cwd = root, env = env, clear_env = true })
+  vim.fn.jobstart({ "go", "run", "./manager", "serve" }, { cwd = root, env = env, clear_env = true })
 end
 
 -- Delete the sessions of task workspaces that no longer exist. GtdDoneCleanup above only runs
