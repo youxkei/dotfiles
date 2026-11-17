@@ -68,6 +68,43 @@ local function frontmatter(path)
   return fm
 end
 
+-- An open task's task.json (what the manager reads and `manager task` writes: the status, the
+-- deadlines, the links the task follows) lies next to its task.md.
+local function task_json_path(slug)
+  return wt_root() .. "/" .. slug .. "/tasks/" .. slug .. "/task.json"
+end
+
+-- A value of task.json that must be a string, as one ("" for anything else, a JSON null included).
+local function str(v)
+  return type(v) == "string" and v or ""
+end
+
+-- task.json as a table, or nil and the reason when it cannot be read. A task nobody has written
+-- anything for has no file and reads as an empty table, as the manager reads it. A file that is not
+-- JSON (a jj conflict mark is not), is not an object or is not version 1 is nil: reading it as empty
+-- would list a task whose deadline was written as one that has none.
+local function read_task_json(slug)
+  local f = io.open(task_json_path(slug), "r")
+  if not f then return {}, nil end
+  local text = f:read("a")
+  f:close()
+  local ok, data = pcall(vim.json.decode, text)
+  if not ok or type(data) ~= "table" or data.version ~= 1 then
+    return nil, "task.json を読めません"
+  end
+  return data, nil
+end
+
+-- A task.json `deadline` as a key that orders as a string, or "" when the task has none. `none`
+-- records that the task was checked and has no outside deadline, so it is none as well.
+local function deadline_key(deadline)
+  if deadline == "" or deadline == "none" then return "" end
+  -- A bare date means the end of that day. As it is, it would sort ahead of the same day's
+  -- date-times, of which it is a prefix; T24:00 sorts after every one of them.
+  if deadline:match("^%d%d%d%d%-%d%d%-%d%d$") then return deadline .. "T24:00" end
+  return deadline
+end
+
 -- The open tasks, in priority order: those with a deadline first, earliest deadline first, then
 -- the rest newest added_at first. Every workspace also checks out the completed tasks under its tasks/, so
 -- only <workspace>/tasks/<same name>/task.md counts; workspaces without one (a review skill's
@@ -78,18 +115,20 @@ local function list_tasks()
     local slug = vim.fn.fnamemodify(wt, ":t")
     local fm = frontmatter(task_md_path(slug))
     if fm then
+      -- A task.json that cannot be read has no deadline to sort by; the picker label says so.
+      local data = read_task_json(slug)
       tasks[#tasks + 1] = {
         title = (fm.title ~= nil and fm.title ~= "") and fm.title or slug,
         slug = slug,
-        deadline = fm.deadline or "",
+        deadline_key = deadline_key(data and str(data.deadline) or ""),
         added_at = fm.added_at or "",
       }
     end
   end
   -- ISO 8601 dates and timestamps in one timezone compare correctly as strings.
   table.sort(tasks, function(a, b)
-    if (a.deadline ~= "") ~= (b.deadline ~= "") then return a.deadline ~= "" end
-    if a.deadline ~= b.deadline then return a.deadline < b.deadline end
+    if (a.deadline_key ~= "") ~= (b.deadline_key ~= "") then return a.deadline_key ~= "" end
+    if a.deadline_key ~= b.deadline_key then return a.deadline_key < b.deadline_key end
     if a.added_at ~= b.added_at then return a.added_at > b.added_at end
     return a.slug < b.slug
   end)
@@ -129,17 +168,22 @@ local function truncate(s, max)
   return s .. "…"
 end
 
--- The task's one-line "what is this doing now?" status, read from the `status:` frontmatter field
--- of its task.md (kept current by Claude while working on the task). This is the single defined slot the picker labels read;
--- the preview pane shows the whole task.md. Returns nil when task.md is missing, has no
--- frontmatter, or `status` is absent/blank.
+-- The task's one-line "what is this doing now?" status, read from the `status` of its task.json
+-- (kept current by Claude while working on the task, with `manager task status set`). This is the
+-- single defined slot the picker labels read; the preview pane shows the whole task.md. A status
+-- left for the restart of Claude Code (`status_mark`) is marked as it was in the text. Returns nil
+-- when the task has no status, and the reason in parentheses when task.json cannot be read: the
+-- label then says so, where a task with no status would show nothing.
 local function task_status(slug)
-  local fm = frontmatter(task_md_path(slug))
-  if not fm or not fm.status or fm.status == "" then return nil end
-  return fm.status
+  local data, problem = read_task_json(slug)
+  if not data then return "(" .. problem .. ")" end
+  local s = str(data.status)
+  if s == "" then return nil end
+  if data.status_mark == "restart-wait" then s = "【再起動待ち】" .. s end
+  return s
 end
 
--- Picker label: "<title> — <status>" (status omitted when task.md has none).
+-- Picker label: "<title> — <status>" (status omitted when the task has none).
 local function task_label(title, slug)
   local s = task_status(slug)
   if s and s ~= "" then
@@ -190,7 +234,7 @@ local function act_on_task(choice, on_entered)
 end
 
 -- <leader>dt: pick an open gtd task (priority order) via a snacks picker whose rows read
--- "<title> — <status>" (status = the task.md `status:` field, i.e. what it's doing now) and whose
+-- "<title> — <status>" (status = the task.json `status`, i.e. what it's doing now) and whose
 -- preview shows the whole task.md. On confirm, cd into the task workspace's tasks/<task>/ work
 -- dir and switch the possession session to it — so a Claude launched here runs inside the
 -- workspace. on_entered (optional) runs once the session is current.
