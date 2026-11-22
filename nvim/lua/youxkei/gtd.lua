@@ -275,8 +275,9 @@ end
 -- each session's live Claude terminal instead of <leader>dt's task.md) the possession
 -- sessions that already have a live Claude terminal running, and jump to the chosen one,
 -- then run on_entered (e.g. to reveal Claude) once it's current. Only sessions other than the current
--- one that exist as loadable named sessions are offered (the gtd flow keys each session's Claude
--- terminal by its possession session name).
+-- one are offered, and only those that exist as loadable named sessions or are an open task's
+-- tasks/<task>/ whose Claude the gtd manager started before the task was ever entered (the gtd flow
+-- keys each session's Claude terminal by its possession session name).
 function M.enter_claudecode_session(on_entered)
   local session = require("youxkei.session")
   local psession = require("possession.session")
@@ -291,12 +292,24 @@ function M.enter_claudecode_session(on_entered)
   end
   local choices = {}
   for _, key in ipairs(session.active_session_keys("claudecode.server.init")) do
-    if key ~= current and paths.session(key):exists() then
-      local slug = key:match("/repo/gtd/workspaces/([^/]+)")
-      local task = slug and tasks[slug]
+    local slug = key:match("/repo/gtd/workspaces/([^/]+)")
+    local task = slug and tasks[slug]
+    local saved = paths.session(key):exists()
+    -- GtdOpenTask starts a task's Claude under the key <leader>dt's session takes, without writing
+    -- that session's file. possession has nothing to load such a key from, so its row enters the
+    -- task as <leader>dt does, whose first visit writes the file. Only the key that entry lands on
+    -- qualifies: any other file-less key in the workspace (one a terminal took from an absolute cwd
+    -- while no session was current, or one deeper than tasks/<task>/) would land on tasks/<task>/'s
+    -- key and bring up a fresh Claude there instead of the one listed.
+    local enter_slug = nil
+    if not saved and task and key == vim.fn.fnamemodify(wt_task_dir(wt_root(), slug), ":~") then
+      enter_slug = slug
+    end
+    if key ~= current and (saved or enter_slug) then
       local title = (task and task.title) or vim.fn.fnamemodify(key, ":t")
       choices[#choices + 1] = {
         key = key,
+        enter_slug = enter_slug,
         title = title,
         -- priority position, or math.huge for anything that isn't an open task (see the sort below).
         rank = task and task.rank or math.huge,
@@ -328,7 +341,7 @@ function M.enter_claudecode_session(on_entered)
     format = "text",
     finder = function()
       return vim.tbl_map(function(c)
-        return { text = c.text, title = c.title, key = c.key, buf = c.buf }
+        return { text = c.text, title = c.title, key = c.key, enter_slug = c.enter_slug, buf = c.buf }
       end, choices)
     end,
     -- Preview each session's live Claude terminal instead of <leader>dt's task.md. item.buf is the terminal
@@ -343,7 +356,13 @@ function M.enter_claudecode_session(on_entered)
     confirm = function(picker, item)
       picker:close()
       if not item then return end
-      vim.schedule(function() act_on_session({ key = item.key, label = item.title }, on_entered) end)
+      vim.schedule(function()
+        if item.enter_slug then
+          act_on_task({ title = item.title, slug = item.enter_slug }, on_entered)
+        else
+          act_on_session({ key = item.key, label = item.title }, on_entered)
+        end
+      end)
     end,
   }
 end
