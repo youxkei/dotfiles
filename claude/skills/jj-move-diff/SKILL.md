@@ -27,6 +27,19 @@ Call those `<original-working-copy>`, `<source-commit>` and `<baseline-operation
 whole move, `jj op restore <baseline-operation>`; one `jj undo` is not enough, the move being several
 operations.
 
+Where `jj op restore` is refused (a hook may deny it), `jj op revert` undoes one operation per call,
+and takes no range. List the operations made since `<baseline-operation>` with `jj op log`, and revert
+them one at a time, newest first, each by its own id:
+
+```sh
+jj op log --no-graph -T 'id.short(12) ++ " " ++ description.first_line() ++ "\n"'
+jj op revert <newest operation>
+jj op revert <next newest operation>
+```
+
+Stop after reverting the operation right after `<baseline-operation>`. Do not run a bare
+`jj op revert`: it reverts `@`, the previous revert itself, and so undoes the undo.
+
 ## Establish what moves
 
 ```sh
